@@ -6,7 +6,7 @@ function readableSource(rawURL) {
   if (url.hostname === "one.google.com" && /^\/(?:u\/\d+\/)?ai\/activity\/?$/.test(url.pathname)) return "googleOne";
   if (["cursor.com", "www.cursor.com"].includes(url.hostname) &&
       /^\/dashboard(?:\/(?:spending|usage|billing))?\/?$/.test(url.pathname)) return "cursor";
-  if (url.hostname === "grok.com" && /^\/dashboard(?:\/usage)?\/?$/.test(url.pathname)) return "cursor";
+  if (url.hostname === "grok.com" && /^\/dashboard(?:\/usage)?\/?$/.test(url.pathname)) return "grok";
   const hosts = ["workbuddy.cn", "www.workbuddy.cn", "www.codebuddy.cn", "www.workbuddy.ai"];
   if (hosts.includes(url.hostname) && !/^\/(?:docs|chat|pricing|announcement)(?:\/|$)/.test(url.pathname)) return "workbuddy";
   return null;
@@ -16,7 +16,7 @@ function extractIdentity(lines) {
   const email = new Set();
   const phone = new Set();
   for (const line of lines) {
-    if (line.trim().length > 150) continue;
+    if (typeof line !== "string" || line.trim().length > 150) continue;
     for (const address of line.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig) || []) {
       email.add(address.toLowerCase());
     }
@@ -37,14 +37,29 @@ function endTime(text, now) {
     for (const [, quantity, unit] of relative[1].matchAll(/(\d+)\s*([dhm]|天|小时|分钟)/gi)) {
       minutes += Number(quantity) * scales[unit.toLowerCase()];
     }
-    return Math.floor((now + minutes * 60000) / 1000);
+    return minutes > 0 ? Math.floor((now + minutes * 60000) / 1000) : undefined;
   }
-  const full = text.match(/(?:重置[于时间：:\s]*|resets?\s+(?:at|on)\s+)?(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})日?\s+(\d{1,2}):(\d{2})/i);
+
+  // Require an explicit reset/expiration anchor prefix so unrelated timestamps (e.g. billing logs) are never misread.
+  const full = text.match(/(?:重置[于时间：:\s]*|resets?\s+(?:at|on)\s+|next\s+reset[\s:：]*)(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})日?\s+(\d{1,2}):(\d{2})/i);
   if (full) {
-    date.setFullYear(Number(full[1] || date.getFullYear()), Number(full[2]) - 1, Number(full[3]));
-    date.setHours(Number(full[4]), Number(full[5]), 0, 0);
-    return Math.floor(date.getTime() / 1000);
+    const hasYear = Boolean(full[1]);
+    const year = Number(full[1] || date.getFullYear());
+    const month = Number(full[2]);
+    const day = Number(full[3]);
+    const hour = Number(full[4]);
+    const minute = Number(full[5]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59) {
+      const candidate = new Date(year, month - 1, day, hour, minute, 0, 0);
+      if (candidate.getMonth() === month - 1 && candidate.getDate() === day) {
+        if (!hasYear && date.getMonth() === 11 && candidate.getMonth() === 0) {
+          candidate.setFullYear(year + 1);
+        }
+        return Math.floor(candidate.getTime() / 1000);
+      }
+    }
   }
+
   const named = text.match(/resets?\s+on\s+([A-Za-z]+\s+\d{1,2}|\d{1,2}\s+[A-Za-z]+),?\s+(?:at\s+)?(\d{1,2}:\d{2}(?:\s*[AP]M)?)/i);
   if (named) {
     const reset = new Date(Date.parse(named[1] + " " + date.getFullYear() + " " + named[2]));
@@ -53,12 +68,14 @@ function endTime(text, now) {
       return Math.floor(reset.getTime() / 1000);
     }
   }
+
   const clock = text.match(/(?:resets?\s+at|今天|重置时间[：:\s]*)\s*(\d{1,2}):(\d{2})\s*([AP]M)?/i);
   if (!clock) return undefined;
   let hour = Number(clock[1]);
+  const minute = Number(clock[2]);
   if (clock[3]) hour = hour % 12 + (clock[3].toUpperCase() === "PM" ? 12 : 0);
-  if (hour > 23 || Number(clock[2]) > 59) return undefined;
-  date.setHours(hour, Number(clock[2]), 0, 0);
+  if (hour > 23 || minute > 59) return undefined;
+  date.setHours(hour, minute, 0, 0);
   if (date.getTime() < now) date.setDate(date.getDate() + 1);
   return Math.floor(date.getTime() / 1000);
 }
@@ -127,7 +144,7 @@ function cursorReset(text, now) {
   return { resetDate: [result.getFullYear(), two(result.getMonth() + 1), two(result.getDate())].join("-") };
 }
 
-function parseCursor(text) {
+function parseCursorOrGrokText(text) {
   const lines = text.split(/\n+/).map(line => line.trim()).filter(Boolean);
   const groups = [
     ["cursorModels", /^(?:Cursor\s+Models|Cursor 模型|First[- ]party models)(?:$|[\s:：])/i],
@@ -170,7 +187,7 @@ function parseCursor(text) {
   const prepaid = money("Prepaid (?:credit(?: balance)?|balance)|Additional usage credits balance|预付余额");
   const onDemand = money("On[- ]Demand(?: (?:Usage|Spent|Spending)(?: total)?)?|按量消费");
   if (!Object.keys(windows).length && !Number.isFinite(prepaid) && !Number.isFinite(onDemand)) return null;
-  const planPattern = "Hobby|Start|Pro\\+?|Ultra|Teams(?: Standard| Premium)?|Enterprise|Super|Premium|Plus|Free";
+  const planPattern = "Hobby|Start|Pro\\+?|Ultra|Teams(?: Standard| Premium)?|Enterprise|SuperGrok|Super|Premium|Plus|Free";
   const labeledPlan = text.match(new RegExp("(?:Current Plan|Your Plan|当前套餐)\\s*[:：]?\\s*(" + planPattern + ")(?=\\s|$)", "i"));
   const standalonePlan = new RegExp("^(?:" + planPattern + ")$", "i");
   const plan = labeledPlan?.[1] || lines.find(line => standalonePlan.test(line)) || "";
@@ -178,8 +195,103 @@ function parseCursor(text) {
   return { windows, prepaid, onDemand, plan, accountType };
 }
 
+/**
+ * Structured API parser for Cursor `/api/usage-summary` + `/api/auth/me`.
+ * Returns `{ reading, identity }` or `null` when the payload lacks recognized quota fields (triggering DOM fallback).
+ */
+function parseCursorAPISummary(summary, user) {
+  if (!summary || typeof summary !== "object") return null;
+  const identity = extractIdentity([user?.email, summary?.email].filter(Boolean));
+  if (!identity) return null;
+
+  const cycleEndRaw = summary.billingCycleEnd || summary.cycleEnd || summary.resetDate;
+  let resetInfo = {};
+  if (typeof cycleEndRaw === "string" && cycleEndRaw) {
+    const parsed = Date.parse(cycleEndRaw);
+    if (Number.isFinite(parsed)) {
+      const d = new Date(parsed);
+      const two = v => String(v).padStart(2, "0");
+      resetInfo = {
+        resetsAt: Math.floor(parsed / 1000),
+        resetDate: [d.getUTCFullYear(), two(d.getUTCMonth() + 1), two(d.getUTCDate())].join("-")
+      };
+    }
+  }
+
+  const windows = {};
+  const individual = summary.individualUsage || summary;
+  const planUsage = individual?.plan;
+
+  const extractUsedPercent = bucket => {
+    if (!bucket || typeof bucket !== "object") return undefined;
+    if (Number.isFinite(bucket.totalPercentUsed) && bucket.totalPercentUsed >= 0 && bucket.totalPercentUsed <= 100) {
+      return bucket.totalPercentUsed;
+    }
+    if (Number.isFinite(bucket.apiPercentUsed) && bucket.apiPercentUsed >= 0 && bucket.apiPercentUsed <= 100) {
+      return bucket.apiPercentUsed;
+    }
+    if (Number.isFinite(bucket.used) && Number.isFinite(bucket.limit) && bucket.limit > 0) {
+      return Math.min(100, Math.max(0, (bucket.used / bucket.limit) * 100));
+    }
+    return undefined;
+  };
+
+  if (planUsage) {
+    const autoPct = Number.isFinite(planUsage.autoPercentUsed) ? planUsage.autoPercentUsed : undefined;
+    const apiPct = Number.isFinite(planUsage.apiPercentUsed) ? planUsage.apiPercentUsed : undefined;
+    if (autoPct !== undefined && autoPct >= 0 && autoPct <= 100 && apiPct !== undefined && apiPct >= 0 && apiPct <= 100) {
+      windows.cursorModels = { used: autoPct, ...resetInfo };
+      windows.otherModels = { used: apiPct, ...resetInfo };
+    } else {
+      const totalPct = extractUsedPercent(planUsage);
+      if (totalPct !== undefined) {
+        windows.included = { used: totalPct, ...resetInfo };
+      }
+    }
+  }
+
+  if (individual?.weekly) {
+    const weeklyPct = extractUsedPercent(individual.weekly);
+    if (weeklyPct !== undefined) windows.weekly = { used: weeklyPct };
+  }
+
+  let onDemand;
+  if (individual?.onDemand && Number.isFinite(individual.onDemand.used) && individual.onDemand.used >= 0) {
+    // Cursor API reports cents for monetary fields (e.g. 321 => $3.21)
+    onDemand = Number((individual.onDemand.used / 100).toFixed(4));
+  }
+
+  let prepaid;
+  if (individual?.prepaid && Number.isFinite(individual.prepaid.remaining) && individual.prepaid.remaining >= 0) {
+    prepaid = Number((individual.prepaid.remaining / 100).toFixed(4));
+  }
+
+  if (!Object.keys(windows).length && !Number.isFinite(onDemand) && !Number.isFinite(prepaid)) {
+    return null;
+  }
+
+  const membershipMap = {
+    free: "Free",
+    hobby: "Hobby",
+    pro: "Pro",
+    pro_plus: "Pro+",
+    ultra: "Ultra",
+    team: "Teams",
+    teams: "Teams",
+    enterprise: "Enterprise"
+  };
+  const rawPlan = String(summary.membershipType || user?.membershipType || "").toLowerCase();
+  const plan = membershipMap[rawPlan] || "";
+  const accountType = /^(?:Teams|Enterprise)$/i.test(plan) ? "workspace" : plan ? "personal" : undefined;
+
+  return {
+    identity,
+    reading: { windows, prepaid, onDemand, plan, accountType }
+  };
+}
+
 function parseReading(source, text) {
-  if (source === "cursor") return parseCursor(text);
+  if (source === "cursor" || source === "grok") return parseCursorOrGrokText(text);
   if (source === "gemini") {
     const windows = quota(text);
     if (!Object.keys(windows).length) return null;
@@ -190,8 +302,11 @@ function parseReading(source, text) {
       ?.replace(/\b(?:ultra|pro|plus|free|standard)\b/gi, word => word[0].toUpperCase() + word.slice(1).toLowerCase())
       .replace(/\s*[(（]?\s*(5|10|20)[x×]\s*[)）]?$/i, " $1X");
     const workspace = titles.some(line => /^Google Workspace$/i.test(line));
-    return { windows, plan: plan || (workspace ? "Google Workspace" : ""),
-      accountType: workspace ? "workspace" : plan ? "personal" : undefined };
+    return {
+      windows,
+      plan: plan || (workspace ? "Google Workspace" : ""),
+      accountType: workspace ? "workspace" : plan ? "personal" : undefined
+    };
   }
   if (source === "googleOne") {
     const credits = findCredits(text, "AI 积分余额|剩余 AI 积分|剩余积分|AI credits balance|available AI credits|remaining AI credits");
@@ -210,4 +325,6 @@ function parseReading(source, text) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = { readableSource, parseReading, extractIdentity, endTime };
+if (typeof module !== "undefined") {
+  module.exports = { readableSource, parseReading, parseCursorAPISummary, extractIdentity, endTime };
+}

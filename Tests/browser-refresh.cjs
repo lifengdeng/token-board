@@ -33,9 +33,10 @@ async function sample({ allowed = true, redirected = false, adopted = false } = 
       get: async id => ({ id, url: redirected ? "https://accounts.google.com/" : address, status: "complete", active: adopted }),
       remove: async id => { assert.equal(id, 20); events.push("close"); },
     },
-    alarms: { onAlarm: listener() },
+    alarms: { onAlarm: listener(), get: async () => ({}), create: async () => {} },
     runtime: {
       onInstalled: listener(), onStartup: listener(), onMessage: listener(),
+      connectNative: () => ({ onDisconnect: listener(), onMessage: listener(), postMessage() {} }),
       sendNativeMessage: async (_, message) => {
         assert.equal(message.accountID, entry.accountID);
         assert.equal(message.pairCode, entry.pairCode);
@@ -57,7 +58,54 @@ async function sample({ allowed = true, redirected = false, adopted = false } = 
   return events;
 }
 
-async function cursorConnect() {
+async function cursorAPIFirstNoTabs() {
+  const events = [];
+  const address = "https://cursor.com/dashboard/spending";
+  const entry = { accountID: "cursor-acc", pairCode: "pair", source: "cursor", url: address };
+  const listener = () => ({ addListener: () => {} });
+  const chrome = {
+    storage: { local: { get: async () => ({ profile: "profile", bindings: { "cursor-acc:cursor": entry } }) } },
+    windows: { getLastFocused: async () => { events.push("window"); return { id: 1, type: "normal" }; } },
+    permissions: { contains: async () => true },
+    tabs: {
+      onUpdated: listener(), onActivated: listener(), onRemoved: listener(),
+      create: async () => { events.push("tab-opened"); return { id: 99 }; }
+    },
+    alarms: { onAlarm: listener(), get: async () => ({}), create: async () => {} },
+    runtime: {
+      onInstalled: listener(), onStartup: listener(), onMessage: listener(),
+      connectNative: () => ({ onDisconnect: listener(), onMessage: listener(), postMessage() {} }),
+      sendNativeMessage: async (_, message) => {
+        assert.equal(message.identity, "api@example.com");
+        assert.equal(message.windows.cursorModels.used, 15);
+        assert.equal(message.onDemand, 1.5);
+        events.push("native-sent");
+        return { ok: true };
+      }
+    },
+    scripting: { executeScript: async () => { events.push("script"); return []; } }
+  };
+  const fetch = async url => {
+    events.push("fetch:" + new URL(url).pathname);
+    if (url.endsWith("/api/usage-summary")) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          membershipType: "pro",
+          individualUsage: { plan: { autoPercentUsed: 15, apiPercentUsed: 25 }, onDemand: { used: 150 } }
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ email: "api@example.com" }) };
+  };
+  const context = vm.createContext({ chrome, fetch, URL, URLSearchParams, setTimeout: callback => callback() });
+  context.importScripts = file => vm.runInContext(source(file), context);
+  vm.runInContext(source("background.js"), context);
+  await vm.runInContext("refreshAll()", context);
+  assert.deepEqual(events, ["fetch:/api/usage-summary", "fetch:/api/auth/me", "native-sent"]);
+}
+
+async function grokPopupAuthorize() {
   const events = [];
   const submitButton = {};
   let submit;
@@ -65,15 +113,15 @@ async function cursorConnect() {
   const status = {};
   const document = { querySelector: selector => ({ form, "#instruction": {}, "#status": status })[selector] };
   const chrome = {
-    tabs: { query: async () => [{ id: 27, url: "https://cursor.com/dashboard/spending" }] },
+    tabs: { query: async () => [{ id: 42, url: "https://grok.com/dashboard/usage" }] },
     permissions: { contains: async () => false, request: async ({ origins }) => {
-      assert.deepEqual(Array.from(origins), ["https://cursor.com/*"]);
-      events.push("authorize");
+      assert.deepEqual(Array.from(origins), ["https://grok.com/*"]);
+      events.push("authorize-grok");
       return true;
     } },
     runtime: { sendMessage: async message => {
-      assert.equal(message.tabID, 27);
-      events.push("sync");
+      assert.equal(message.tabID, 42);
+      events.push("sync-grok");
       return { ok: true };
     } },
   };
@@ -83,54 +131,8 @@ async function cursorConnect() {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(submitButton.textContent, "授权并同步");
   await submit({ preventDefault() {} });
-  assert.deepEqual(events, ["authorize", "sync"]);
+  assert.deepEqual(events, ["authorize-grok", "sync-grok"]);
   assert.match(status.textContent, /已同步/);
-}
-
-async function cursorProfile({ menu = [], redirected = false } = {}) {
-  const events = [];
-  const listener = () => ({ addListener() {} });
-  const dashboard = { id: 31, windowId: 4, url: "https://cursor.com/dashboard/spending" };
-  const settings = "https://cursor.com/dashboard/settings";
-  const chrome = {
-    tabs: {
-      onUpdated: listener(), onActivated: listener(), onRemoved: listener(),
-      create: async options => {
-        assert.equal(options.windowId, dashboard.windowId);
-        assert.equal(options.active, false);
-        events.push("open profile");
-        return { id: 32 };
-      },
-      update: async (id, options) => { assert.equal(id, 32); assert.equal(options.url, settings); },
-      get: async id => ({ id, url: redirected ? "https://authenticator.cursor.sh/" : settings, status: "complete", active: false }),
-      remove: async id => { assert.equal(id, 32); events.push("close profile"); },
-    },
-    alarms: { onAlarm: listener() },
-    runtime: {
-      onInstalled: listener(), onStartup: listener(), onMessage: listener(),
-      sendNativeMessage: async (_, message) => {
-        assert.equal(message.identity, "profile@example.com");
-        assert.equal(message.windows.cursorModels.used, 18);
-        events.push("pair");
-        return { ok: true };
-      },
-    },
-    scripting: { executeScript: async ({target, args}) => {
-      if (target.tabId === dashboard.id) {
-        return [{result: {text: "Cursor Models\n18% used", cursorMenu: menu, identities: ["unrelated@example.com"]}}];
-      }
-      assert.equal(target.tabId, 32);
-      assert.equal(args[0], settings);
-      return [{result: ["Email\nprofile@example.com"]}];
-    } },
-  };
-  const context = vm.createContext({ chrome, dashboard, URL, URLSearchParams, setTimeout: callback => callback() });
-  context.importScripts = file => vm.runInContext(source(file), context);
-  vm.runInContext(source("background.js"), context);
-  const result = await vm.runInContext('pull(dashboard, "cursor", { autoPair: true }, "profile")', context);
-  if (redirected) assert.equal(result.state, "identity");
-  else assert.equal(result.ok, true);
-  return events;
 }
 
 async function verify() {
@@ -138,11 +140,9 @@ async function verify() {
   assert.deepEqual(await sample({ allowed: false }), []);
   assert.deepEqual(await sample({ redirected: true }), ["open", "close"]);
   assert.deepEqual(await sample({ adopted: true }), ["open"]);
-  await cursorConnect();
-  assert.deepEqual(await cursorProfile(), ["open profile", "close profile", "pair"]);
-  assert.deepEqual(await cursorProfile({ menu: ["profile@example.com"] }), ["pair"]);
-  assert.deepEqual(await cursorProfile({ redirected: true }), ["open profile", "close profile"]);
-  console.log("Verified unattended browser refresh, temporary-tab cleanup, and one-click Cursor authorization and sync.");
+  await cursorAPIFirstNoTabs();
+  await grokPopupAuthorize();
+  console.log("Verified unattended browser refresh, API-first zero-tab Cursor refresh, and Grok authorization.");
 }
 
 verify().catch(error => { console.error(error); process.exitCode = 1; });

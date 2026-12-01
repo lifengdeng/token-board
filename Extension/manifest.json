@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Token Board · 用量同步",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "description": "把选定官方用量页面的读数同步到本机 Token Board。",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoL3OTa2Hy0+wkyBivXP2uGei+rIWMuiEH6Ks8Erzlipc+5U9LwyjDEJTG859sl1cLH2atUjKyntZDi3nnbfQhlcFXm7KIbrTvytaK8XJVzOpzLnfN9zJwSQTH7c6Cm+nArF/QuYHF99m/W51P6TA/tIlcwLIPEccIYnCXpy0pYgMU6UuXhRZ4y4uhzbxOB9QcK020yLxFMZT9HTAHv61FThVU/iOPJJQzmWZwYpFHVryBM0yp4PidC6SNxe3tjxOvS5IIzlZMBpcQhYqOA1f2a47vdQnidpyV7Rx95FbfAyhkR5KHmvhKVGjdwfQa2COfM30KxeOEnP2iZZY009oFQIDAQAB",
   "permissions": [
     "activeTab",
@@ -28,6 +34,12 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
   }
 }
