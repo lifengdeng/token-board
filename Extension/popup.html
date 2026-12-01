@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Token Board</title>
+<style>
+  body { width: 300px; margin: 0; padding: 20px; font: 13px/1.55 -apple-system, sans-serif; color: #181a21; background: #fff; }
+  h1 { font-size: 20px; margin: 0 0 7px; }
+  p { margin: 0; color: #656975; }
+  button { box-sizing: border-box; width: 100%; height: 40px; margin-top: 12px; border: 0; border-radius: 9px; background: #23242c; color: #fff; font: inherit; font-weight: 600; }
+  button:disabled { opacity: .55; }
+  :focus-visible { outline: 2px solid #484abc; outline-offset: 2px; }
+  #status { margin-top: 10px; }
+  #status:empty { display: none; }
+</style>
+<h1>Token Board</h1>
+<p id="instruction">正在识别当前标签页…</p>
+<form hidden>
+  <button type="submit" disabled>同步当前用量</button>
+</form>
+<p id="status" role="status"></p>
+<script src="readings.js"></script>
+<script src="popup.js"></script>
+</html>
